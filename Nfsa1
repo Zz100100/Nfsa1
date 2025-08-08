@@ -1,0 +1,668 @@
+# main.py
+# Food Safety MVP - Single-file Kivy/KivyMD app
+# Arabic RTL interface, local SQLite storage, images saved to ./media
+# Requirements:
+#   pip install kivy kivymd pillow openpyxl
+#
+# To run:
+#   python main.py
+
+import os
+import sqlite3
+import datetime
+from kivy.config import Config
+# Optional: force multi-touch emulation for desktop testing
+Config.set('input', 'mouse', 'mouse,multitouch_on_demand')
+
+from kivy.core.window import Window
+from kivy.lang import Builder
+from kivy.clock import Clock
+from kivy.properties import StringProperty, ListProperty, ObjectProperty
+from kivy.uix.screenmanager import ScreenManager, Screen
+from kivy.utils import platform
+from kivymd.app import MDApp
+from kivymd.uix.snackbar import Snackbar
+from kivymd.uix.dialog import MDDialog
+from kivymd.uix.filemanager import MDFileManager
+from kivymd.uix.list import OneLineListItem, TwoLineListItem
+from kivymd.uix.button import MDFlatButton
+from kivy.core.text import LabelBase
+from PIL import Image
+import openpyxl
+
+# register Arabic font (you can replace by any Arabic TTF file in the same folder)
+# If no Arabic font file present, Kivy will fallback to default and Arabic may not render perfectly.
+if os.path.exists("NotoNaskhArabic-Regular.ttf"):
+    LabelBase.register(name="Arabic", fn_regular="NotoNaskhArabic-Regular.ttf")
+
+KV = '''
+#:import MDIconButton kivymd.uix.button.MDIconButton
+ScreenManager:
+    LoginScreen:
+    HomeScreen:
+    NewMessageScreen:
+    ManageUsersScreen:
+    SettingsScreen:
+
+<LoginScreen>:
+    name: 'login'
+    MDFloatLayout:
+        md_bg_color: app.theme_cls.bg_light
+        MDCard:
+            size_hint: .9, .7
+            pos_hint: {'center_x': .5, 'center_y': .5}
+            padding: dp(16)
+            orientation: 'vertical'
+            MDLabel:
+                text: 'نظام ربط هيئة سلامة الغذاء بالمنشآت'
+                halign: 'center'
+                font_style: 'H6'
+                size_hint_y: None
+                height: self.texture_size[1]
+            MDTextField:
+                id: username
+                hint_text: 'اسم المستخدم'
+                halign: 'right'
+                pos_hint: {'center_x':.5}
+                size_hint_x: .9
+            MDTextField:
+                id: password
+                hint_text: 'كلمة المرور'
+                password: True
+                halign: 'right'
+                pos_hint: {'center_x':.5}
+                size_hint_x: .9
+            MDBoxLayout:
+                size_hint_y: None
+                height: dp(48)
+                spacing: dp(8)
+                MDRaisedButton:
+                    text: 'دخول'
+                    on_release: root.do_login(username.text, password.text)
+                MDFlatButton:
+                    text: 'خروج'
+                    on_release: app.stop()
+
+<HomeScreen>:
+    name: 'home'
+    BoxLayout:
+        orientation: 'vertical'
+        MDToolbar:
+            title: app.app_title
+            md_bg_color: app.theme_cls.primary_color
+            left_action_items: [['menu', lambda x: None]]
+            right_action_items: [['account', lambda x: root.open_profile()]]
+        MDBoxLayout:
+            size_hint_y: None
+            height: dp(52)
+            padding: dp(6)
+            spacing: dp(6)
+            MDRectangleFlatButton:
+                text: 'إضافة رسالة جديدة'
+                on_release: root.manager.current = 'new_message'
+            MDRectangleFlatButton:
+                text: 'إدارة المستخدمين'
+                on_release: root.manager.current = 'manage_users'
+            MDRectangleFlatButton:
+                text: 'الإعدادات'
+                on_release: root.manager.current = 'settings'
+            MDRectangleFlatButton:
+                text: 'تصدير إكسل'
+                on_release: root.export_excel()
+        ScrollView:
+            MDList:
+                id: messages_list
+
+<NewMessageScreen>:
+    name: 'new_message'
+    MDFloatLayout:
+        MDCard:
+            size_hint: .95, .9
+            pos_hint: {'center_x': .5, 'center_y': .5}
+            padding: dp(12)
+            orientation: 'vertical'
+            MDTextField:
+                id: msg_number
+                hint_text: 'رقم الرسالة'
+                halign: 'right'
+            MDTextField:
+                id: port
+                hint_text: 'الميناء'
+                halign: 'right'
+            MDTextField:
+                id: item_name
+                hint_text: 'اسم الصنف'
+                halign: 'right'
+            MDTextField:
+                id: importer
+                hint_text: 'اسم الشركة المستوردة'
+                halign: 'right'
+            MDTextField:
+                id: units
+                hint_text: 'عدد الوحدات'
+                halign: 'right'
+                input_filter: 'int'
+            MDTextField:
+                id: total_qty
+                hint_text: 'إجمالي الكمية'
+                halign: 'right'
+                input_filter: 'float'
+            BoxLayout:
+                size_hint_y: None
+                height: dp(48)
+                spacing: dp(8)
+                MDRaisedButton:
+                    text: 'اختر صورة'
+                    on_release: root.pick_image()
+                MDRaisedButton:
+                    text: 'إرسال'
+                    on_release: root.send_message()
+                MDRectangleFlatButton:
+                    text: 'عودة'
+                    on_release: root.manager.current = 'home'
+            MDLabel:
+                id: img_preview
+                text: ''
+                halign: 'center'
+
+<ManageUsersScreen>:
+    name: 'manage_users'
+    BoxLayout:
+        orientation: 'vertical'
+        MDToolbar:
+            title: 'إدارة المستخدمين'
+            md_bg_color: app.theme_cls.primary_color
+            left_action_items: [['arrow-left', lambda x: root.manager.current='home']]
+        MDBoxLayout:
+            size_hint_y: None
+            height: dp(48)
+            MDRectangleFlatButton:
+                text: 'إضافة مستخدم جديد'
+                on_release: root.show_add_user_dialog()
+            MDRectangleFlatButton:
+                text: 'تحديث القائمة'
+                on_release: root.load_users()
+        ScrollView:
+            MDList:
+                id: users_list
+
+<SettingsScreen>:
+    name: 'settings'
+    BoxLayout:
+        orientation: 'vertical'
+        MDToolbar:
+            title: 'إعدادات النظام'
+            md_bg_color: app.theme_cls.primary_color
+            left_action_items: [['arrow-left', lambda x: root.manager.current='home']]
+        MDBoxLayout:
+            padding: dp(12)
+            spacing: dp(8)
+            orientation: 'vertical'
+            MDLabel:
+                id: maintenance_label
+                text: ''
+                halign: 'right'
+            MDBoxLayout:
+                size_hint_y: None
+                height: dp(48)
+                spacing: dp(8)
+                MDRaisedButton:
+                    text: 'تبديل تشغيل/إيقاف'
+                    on_release: root.toggle_maintenance()
+                MDRectangleFlatButton:
+                    text: 'سريع'
+                    on_release: root.set_speed('fast')
+                MDRectangleFlatButton:
+                    text: 'عادي'
+                    on_release: root.set_speed('normal')
+                MDRectangleFlatButton:
+                    text: 'بطيء'
+                    on_release: root.set_speed('slow')
+            MDLabel:
+                id: speed_label
+                text: ''
+                halign: 'right'
+            MDLabel:
+                text: 'سجل الإشعارات'
+                halign: 'right'
+            ScrollView:
+                MDList:
+                    id: notif_list
+'''
+
+# ---------- Database helper ----------
+DB_FILE = "app_data.db"
+MEDIA_DIR = "media"
+
+def init_db():
+    os.makedirs(MEDIA_DIR, exist_ok=True)
+    need_init = not os.path.exists(DB_FILE)
+    conn = sqlite3.connect(DB_FILE, check_same_thread=False)
+    cur = conn.cursor()
+    # users table
+    cur.execute('''
+        CREATE TABLE IF NOT EXISTS users (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            username TEXT UNIQUE,
+            password TEXT,
+            role TEXT,
+            created_at TEXT
+        )
+    ''')
+    # system config
+    cur.execute('''
+        CREATE TABLE IF NOT EXISTS system_config (
+            id INTEGER PRIMARY KEY,
+            maintenance INTEGER DEFAULT 0,
+            speed TEXT DEFAULT 'normal'
+        )
+    ''')
+    # messages
+    cur.execute('''
+        CREATE TABLE IF NOT EXISTS messages (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            storage_user INTEGER,
+            message_number TEXT,
+            port TEXT,
+            item_name TEXT,
+            importer_name TEXT,
+            units INTEGER,
+            total_quantity REAL,
+            created_at TEXT
+        )
+    ''')
+    # images
+    cur.execute('''
+        CREATE TABLE IF NOT EXISTS images (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            message_id INTEGER,
+            file_path TEXT,
+            uploaded_at TEXT
+        )
+    ''')
+    # notifications
+    cur.execute('''
+        CREATE TABLE IF NOT EXISTS notifications (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            title TEXT,
+            body TEXT,
+            created_at TEXT,
+            read INTEGER DEFAULT 0
+        )
+    ''')
+    conn.commit()
+    # create default programmer if empty
+    cur.execute("SELECT COUNT(*) FROM users")
+    count = cur.fetchone()[0]
+    if count == 0:
+        now = datetime.datetime.now().isoformat()
+        # default password is 'admin123' (change later)
+        cur.execute("INSERT OR IGNORE INTO users (username,password,role,created_at) VALUES (?,?,?,?)",
+                    ('admin','admin123','programmer',now))
+        # default system config row id=1
+        cur.execute("INSERT OR IGNORE INTO system_config (id,maintenance,speed) VALUES (1,0,'normal')")
+        conn.commit()
+    return conn
+
+DB = init_db()
+
+# ---------- Utility functions ----------
+def add_notification(title, body):
+    cur = DB.cursor()
+    now = datetime.datetime.now().isoformat()
+    cur.execute("INSERT INTO notifications (title,body,created_at,read) VALUES (?,?,?,0)", (title, body, now))
+    DB.commit()
+
+def get_notifications(limit=50):
+    cur = DB.cursor()
+    cur.execute("SELECT id,title,body,created_at,read FROM notifications ORDER BY id DESC LIMIT ?", (limit,))
+    return cur.fetchall()
+
+def current_system_config():
+    cur = DB.cursor()
+    cur.execute("SELECT maintenance,speed FROM system_config WHERE id=1")
+    row = cur.fetchone()
+    if row:
+        return {'maintenance': bool(row[0]), 'speed': row[1]}
+    return {'maintenance': False, 'speed': 'normal'}
+
+def set_system_config(maintenance=None, speed=None):
+    cur = DB.cursor()
+    if maintenance is not None:
+        cur.execute("UPDATE system_config SET maintenance=? WHERE id=1", (1 if maintenance else 0,))
+    if speed is not None:
+        cur.execute("UPDATE system_config SET speed=? WHERE id=1", (speed,))
+    DB.commit()
+
+def save_image_file(source_path):
+    # if source_path is already path string; for filemanager we get absolute path
+    if not source_path:
+        return None
+    try:
+        filename = os.path.basename(source_path)
+        dest = os.path.join(MEDIA_DIR, f"{int(datetime.datetime.now().timestamp())}_{filename}")
+        # if source_path exists (in desktop), copy
+        if os.path.exists(source_path):
+            from shutil import copyfile
+            copyfile(source_path, dest)
+            # optionally resize large images
+            try:
+                img = Image.open(dest)
+                max_size = (1200, 1200)
+                img.thumbnail(max_size)
+                img.save(dest)
+            except Exception as e:
+                print("image resize error", e)
+            return dest
+        else:
+            return None
+    except Exception as e:
+        print("save_image_file error", e)
+        return None
+
+# ---------- Screens ----------
+class LoginScreen(Screen):
+    def do_login(self, username, password):
+        if not username or not password:
+            Snackbar(text="أدخل اسم المستخدم وكلمة المرور").open()
+            return
+        cur = DB.cursor()
+        cur.execute("SELECT id,username,role FROM users WHERE username=? AND password=?", (username, password))
+        row = cur.fetchone()
+        if row:
+            user = {'id': row[0], 'username': row[1], 'role': row[2]}
+            app = MDApp.get_running_app()
+            app.current_user = user
+            Snackbar(text=f"مرحبًا {user['username']}").open()
+            self.manager.current = 'home'
+            Clock.schedule_once(lambda dt: self.manager.get_screen('home').load_messages(), 0.2)
+            Clock.schedule_once(lambda dt: self.manager.get_screen('settings').load_notifications(), 0.2)
+        else:
+            Snackbar(text="فشل تسجيل الدخول").open()
+
+class HomeScreen(Screen):
+    def on_pre_enter(self):
+        pass
+
+    def open_profile(self):
+        app = MDApp.get_running_app()
+        user = app.current_user
+        if user:
+            MDDialog(title="معلومات المستخدم", text=f"اسم المستخدم: {user['username']}\nالصلاحية: {user['role']}",
+                     size_hint=(0.8, None), height=200, buttons=[MDFlatButton(text="حسناً", on_release=lambda x: x.parent.dismiss())]).open()
+
+    def load_messages(self):
+        lst = self.ids.messages_list
+        lst.clear_widgets()
+        cur = DB.cursor()
+        cur.execute("SELECT id, message_number, item_name, importer_name, created_at FROM messages ORDER BY id DESC")
+        rows = cur.fetchall()
+        if not rows:
+            lst.add_widget(OneLineListItem(text="لا توجد رسائل حتى الآن"))
+            return
+        for r in rows:
+            item = TwoLineListItem(text=f"{r[1]} - {r[2]}", secondary_text=f"{r[3]} — {r[4]}")
+            # bind tap to show details
+            item.bind(on_release=lambda inst, rr=r: self.show_message_detail(rr[0]))
+            lst.add_widget(item)
+
+    def show_message_detail(self, message_id):
+        cur = DB.cursor()
+        cur.execute("SELECT message_number,port,item_name,importer_name,units,total_quantity,created_at FROM messages WHERE id=?", (message_id,))
+        r = cur.fetchone()
+        if not r:
+            return
+        cur.execute("SELECT file_path FROM images WHERE message_id=?", (message_id,))
+        imgs = cur.fetchall()
+        txt = f"رقم الرسالة: {r[0]}\nالميناء: {r[1]}\nالصنف: {r[2]}\nالشركة: {r[3]}\nعدد الوحدات: {r[4]}\nإجمالي الكمية: {r[5]}\nالتاريخ: {r[6]}"
+        if imgs:
+            txt += "\n\nصور:\n" + "\n".join([i[0] for i in imgs])
+        MDDialog(title="تفاصيل الرسالة", text=txt, size_hint=(0.9, None), height=400,
+                 buttons=[MDFlatButton(text="إغلاق", on_release=lambda x: x.parent.dismiss())]).open()
+
+    def export_excel(self):
+        # export messages to messages.xlsx
+        cur = DB.cursor()
+        cur.execute("SELECT message_number,port,item_name,importer_name,units,total_quantity,created_at,id FROM messages ORDER BY id DESC")
+        rows = cur.fetchall()
+        if not rows:
+            Snackbar(text="لا توجد بيانات للتصدير").open()
+            return
+        wb = openpyxl.Workbook()
+        ws = wb.active
+        ws.append(['رقم الرسالة','الميناء','اسم الصنف','اسم الشركة','عدد الوحدات','إجمالي الكمية','تاريخ','روابط الصور'])
+        for r in rows:
+            cur.execute("SELECT file_path FROM images WHERE message_id=?", (r[7],))
+            imgs = cur.fetchall()
+            img_str = ", ".join([i[0] for i in imgs]) if imgs else ""
+            ws.append([r[0], r[1], r[2], r[3], r[4], r[5], r[6], img_str])
+        fname = f"messages_{int(datetime.datetime.now().timestamp())}.xlsx"
+        wb.save(fname)
+        Snackbar(text=f"تم حفظ الملف: {fname}").open()
+
+class NewMessageScreen(Screen):
+    file_manager = None
+    selected_image = StringProperty("")
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self._fm = None
+
+    def pick_image(self):
+        # Use MDFileManager for desktop testing
+        if not self._fm:
+            from kivymd.uix.filemanager import MDFileManager
+            self._fm = MDFileManager(
+                exit_manager=self.exit_manager,
+                select_path=self.select_path,
+            )
+        self._fm.show('/')  # start path (root)
+    def exit_manager(self, *args):
+        self._fm.close()
+    def select_path(self, path):
+        self.selected_image = path
+        self.ids.img_preview.text = f"الصورة المختارة: {os.path.basename(path)}"
+        self._fm.close()
+
+    def send_message(self):
+        app = MDApp.get_running_app()
+        user = app.current_user
+        if not user:
+            Snackbar(text="يجب تسجيل الدخول").open()
+            return
+        # check maintenance mode
+        cfg = current_system_config()
+        if cfg['maintenance'] and user['role'] != 'programmer':
+            Snackbar(text="النظام في وضع الصيانة - لا يمكن إضافة رسائل الآن").open()
+            return
+        msg_no = self.ids.msg_number.text.strip()
+        port = self.ids.port.text.strip()
+        item = self.ids.item_name.text.strip()
+        importer = self.ids.importer.text.strip()
+        try:
+            units = int(self.ids.units.text.strip()) if self.ids.units.text.strip() else 0
+        except:
+            units = 0
+        try:
+            total_qty = float(self.ids.total_qty.text.strip()) if self.ids.total_qty.text.strip() else 0
+        except:
+            total_qty = 0
+        if not msg_no or not item:
+            Snackbar(text="أكمل الحقول الأساسية").open()
+            return
+        now = datetime.datetime.now().isoformat()
+        cur = DB.cursor()
+        cur.execute("""
+            INSERT INTO messages
+            (storage_user,message_number,port,item_name,importer_name,units,total_quantity,created_at)
+            VALUES (?,?,?,?,?,?,?,?)
+        """, (user['id'], msg_no, port, item, importer, units, total_qty, now))
+        DB.commit()
+        message_id = cur.lastrowid
+        # save image if selected
+        if self.selected_image:
+            saved = save_image_file(self.selected_image)
+            if saved:
+                cur.execute("INSERT INTO images (message_id,file_path,uploaded_at) VALUES (?,?,?)",
+                            (message_id, saved, now))
+                DB.commit()
+        # add notification
+        add_notification("رسالة جديدة", f"تم إضافة رسالة {msg_no} من {user['username']}")
+        # clear fields
+        self.ids.msg_number.text = ""
+        self.ids.port.text = ""
+        self.ids.item_name.text = ""
+        self.ids.importer.text = ""
+        self.ids.units.text = ""
+        self.ids.total_qty.text = ""
+        self.ids.img_preview.text = ""
+        self.selected_image = ""
+        # inform user
+        Snackbar(text="تم إضافة الرسالة").open()
+        # refresh home list & notifications
+        Clock.schedule_once(lambda dt: self.manager.get_screen('home').load_messages(), 0.3)
+        Clock.schedule_once(lambda dt: self.manager.get_screen('settings').load_notifications(), 0.3)
+
+class ManageUsersScreen(Screen):
+    add_user_dialog = None
+    def on_pre_enter(self):
+        self.load_users()
+
+    def load_users(self):
+        lst = self.ids.users_list
+        lst.clear_widgets()
+        cur = DB.cursor()
+        cur.execute("SELECT id,username,role,created_at FROM users ORDER BY id DESC")
+        rows = cur.fetchall()
+        if not rows:
+            lst.add_widget(OneLineListItem(text="لا يوجد مستخدمون"))
+            return
+        for r in rows:
+            item = TwoLineListItem(text=f"{r[1]} ({r[2]})", secondary_text=f"تاريخ الإنشاء: {r[3]}")
+            item.bind(on_release=lambda inst, rr=r: self.show_user_options(rr[0], rr[1]))
+            lst.add_widget(item)
+
+    def show_add_user_dialog(self):
+        if self.add_user_dialog:
+            self.add_user_dialog.open(); return
+        self.add_user_dialog = MDDialog(
+            title="إضافة مستخدم جديد",
+            type="custom",
+            size_hint=(0.9, None),
+            content_cls=Builder.load_string('''
+BoxLayout:
+    orientation: 'vertical'
+    spacing: dp(8)
+    MDTextField:
+        id: u_name
+        hint_text: 'اسم المستخدم'
+        halign: 'right'
+    MDTextField:
+        id: u_pass
+        hint_text: 'كلمة المرور'
+        halign: 'right'
+    MDTextField:
+        id: u_role
+        hint_text: 'الصلاحية (programmer/storage/food_safety)'
+        halign: 'right'
+'''),
+            buttons=[
+                MDFlatButton(text="إلغاء", on_release=lambda x: x.parent.dismiss()),
+                MDFlatButton(text="إضافة", on_release=lambda x: self.add_user(x))
+            ]
+        )
+        self.add_user_dialog.open()
+
+    def add_user(self, caller):
+        content = self.add_user_dialog.content_cls
+        username = content.ids.u_name.text.strip()
+        password = content.ids.u_pass.text.strip()
+        role = content.ids.u_role.text.strip()
+        if not username or not password or not role:
+            Snackbar(text="أكمل الحقول").open(); return
+        try:
+            now = datetime.datetime.now().isoformat()
+            cur = DB.cursor()
+            cur.execute("INSERT INTO users (username,password,role,created_at) VALUES (?,?,?,?)",
+                        (username, password, role, now))
+            DB.commit()
+            Snackbar(text="تم إضافة المستخدم").open()
+            self.add_user_dialog.dismiss()
+            self.load_users()
+        except sqlite3.IntegrityError:
+            Snackbar(text="اسم المستخدم مستخدم بالفعل").open()
+
+    def show_user_options(self, user_id, username):
+        d = MDDialog(title=f"المستخدم: {username}", text="اختر إجراء:", size_hint=(0.8, None), height=200,
+                     buttons=[
+                         MDFlatButton(text="حذف", on_release=lambda x: self.delete_user(user_id, x)),
+                         MDFlatButton(text="إلغاء", on_release=lambda x: x.parent.dismiss())
+                     ])
+        d.open()
+
+    def delete_user(self, user_id, caller):
+        cur = DB.cursor()
+        cur.execute("DELETE FROM users WHERE id=?", (user_id,))
+        DB.commit()
+        caller.parent.dismiss()
+        Snackbar(text="تم حذف المستخدم").open()
+        self.load_users()
+
+class SettingsScreen(Screen):
+    def on_pre_enter(self):
+        self.update_labels()
+        self.load_notifications()
+
+    def update_labels(self):
+        cfg = current_system_config()
+        self.ids.maintenance_label.text = f"وضع الصيانة: {'مفعّل' if cfg['maintenance'] else 'متوقف'}"
+        self.ids.speed_label.text = f"سرعة النظام: {cfg['speed']}"
+
+    def toggle_maintenance(self):
+        app = MDApp.get_running_app()
+        if app.current_user.get('role') != 'programmer':
+            Snackbar(text="ليس لديك صلاحية لتغيير الإعدادات").open()
+            return
+        cfg = current_system_config()
+        set_system_config(maintenance=not cfg['maintenance'])
+        self.update_labels()
+        add_notification("تغيير إعدادات", f"وضع الصيانة تغيّر بواسطة {app.current_user['username']}")
+        self.load_notifications()
+
+    def set_speed(self, s):
+        app = MDApp.get_running_app()
+        if app.current_user.get('role') != 'programmer':
+            Snackbar(text="ليس لديك صلاحية لتغيير السرعة").open()
+            return
+        set_system_config(speed=s)
+        self.update_labels()
+        add_notification("تغيير سرعة", f"السرعة تم تغييرها إلى {s} بواسطة {app.current_user['username']}")
+        self.load_notifications()
+
+    def load_notifications(self):
+        lst = self.ids.notif_list
+        lst.clear_widgets()
+        notifs = get_notifications(100)
+        if not notifs:
+            lst.add_widget(OneLineListItem(text="لا توجد إشعارات"))
+            return
+        for n in notifs:
+            txt = f"{n[1]} — {n[2]} ({n[3]})"
+            lst.add_widget(OneLineListItem(text=txt))
+
+
+# ---------- App ----------
+class FoodSafetyApp(MDApp):
+    app_title = "هيئة سلامة الغذاء - منشآت التخزين"
+    current_user = {}
+    def build(self):
+        self.theme_cls.primary_palette = "Blue"
+        # Try RTL: many widgets don't fully support RTL; we set halign right where necessary
+        return Builder.load_string(KV)
+
+    def on_start(self):
+        # load initial screen data
+        Clock.schedule_once(lambda dt: self.root.get_screen('home').load_messages(), 0.3)
+        Clock.schedule_once(lambda dt: self.root.get_screen('settings').load_notifications(), 0.3)
+
+if __name__ == "__main__":
+    FoodSafetyApp().run()
